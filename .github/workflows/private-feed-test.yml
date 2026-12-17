@@ -1,5 +1,7 @@
-name: Private feed integration test
+name: Vacancy feed delivery
 on:
+  schedule:
+    - cron: '30 2,12 * * *'
   workflow_dispatch:
     inputs:
       smoke:
@@ -33,7 +35,7 @@ jobs:
         run: python3 bridge.py checkout --store "${RUNNER_TEMP}/private-feed-store"
       - name: Collect to private workspace
         env:
-          SMOKE: ${{ inputs.smoke }}
+          SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
         run: |
           "${RUNNER_TEMP}/feed-venv/bin/python" bridge.py collect --store "${RUNNER_TEMP}/private-feed-store" --smoke "$SMOKE"
       - name: Validate and deliver private feed
