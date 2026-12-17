@@ -1,0 +1,28 @@
+{
+  "sources": [
+    "indeed",
+    "linkedin"
+  ],
+  "country_indeed": "USA",
+  "national_location": "United States",
+  "smoke_location": "Chicago, IL",
+  "hours_old": 15,
+  "query_timeout_seconds": 60,
+  "runtime_budget_seconds": 300,
+  "nationwide_terms": [
+    "software engineer",
+    "data analyst"
+  ],
+  "hubs": [
+    "Chicago, IL",
+    "Boston, MA"
+  ],
+  "hub_term": "software engineer",
+  "remote_terms": [
+    "software engineer"
+  ],
+  "batch_size": 25,
+  "ats_budget_seconds": 120,
+  "ats_active_boards": 10,
+  "catchup_max_hours": 48
+}

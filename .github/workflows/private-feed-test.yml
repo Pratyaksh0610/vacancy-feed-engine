@@ -1,0 +1,46 @@
+name: Private feed integration test
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: 'Smoke mode (one small query per provider)'
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: private-feed-integration
+  cancel-in-progress: false
+jobs:
+  integration:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install collector dependencies
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/feed-venv"
+          "${RUNNER_TEMP}/feed-venv/bin/python" -m pip install -r requirements.txt
+      - name: Retrieve private settings and state
+        env:
+          PRIVATE_REPOSITORY: ${{ secrets.PRIVATE_REPOSITORY }}
+          PRIVATE_REPOSITORY_TOKEN: ${{ secrets.PRIVATE_REPOSITORY_TOKEN }}
+        run: python3 bridge.py checkout --store "${RUNNER_TEMP}/private-feed-store"
+      - name: Collect to private workspace
+        env:
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          "${RUNNER_TEMP}/feed-venv/bin/python" bridge.py collect --store "${RUNNER_TEMP}/private-feed-store" --smoke "$SMOKE"
+      - name: Validate and deliver private feed
+        env:
+          PRIVATE_REPOSITORY: ${{ secrets.PRIVATE_REPOSITORY }}
+          PRIVATE_REPOSITORY_TOKEN: ${{ secrets.PRIVATE_REPOSITORY_TOKEN }}
+        run: python3 bridge.py publish --store "${RUNNER_TEMP}/private-feed-store"
+      - name: Clean temporary private workspace
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/private-feed-store" "${RUNNER_TEMP}/feed-venv"

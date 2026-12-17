@@ -1,0 +1,11 @@
+data/
+private-store/
+*.local.json
+.env
+.env.*
+*.pem
+*.key
+*.log
+__pycache__/
+.pytest_cache/
+.venv/
