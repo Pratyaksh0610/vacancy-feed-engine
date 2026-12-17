@@ -129,12 +129,35 @@ def fetch_query(query, config, limit, timeout):
 
 def write_run(out, run_id, started, mode, records, coverage, config):
     prefix = f"runs/{run_id}"
+    from preprocess import annotate, summarize
+    policy=config.get("preprocessing")
     by_key = {}
+    variants = {}
     for row in records:
+        if policy and policy.get("mode")=="shadow":
+            row={**row,"preprocessing":annotate(row,policy,started,config["hours_old"])}
+            # Preserve materially distinct eligibility evidence across identical
+            # source keys. Conflicts must not turn into silent exclusions.
+            variant=row["preprocessing"]
+            saved=variants.setdefault(row["key"],[])
+            if variant not in saved:saved.append(variant)
         old = by_key.get(row["key"])
         if old is None or len(row["description_excerpt"]) > len(old["description_excerpt"]):
             by_key[row["key"]] = row
     unique = list(by_key.values())
+    if policy and policy.get("mode")=="shadow":
+        urls={}
+        for row in unique:
+            alternatives=variants[row["key"]]
+            annotation=row["preprocessing"]
+            if len(alternatives)>1:
+                annotation={**annotation,"classification":"review","proposed_exclusion_axes":[],
+                            "alternate_annotations":alternatives,"conflicting_source_evidence":True}
+                row["preprocessing"]=annotation
+            # Exact matching URL is a *hint*, never a removal across source IDs.
+            if row["url"] in urls:
+                annotation["exact_url_duplicate_hint"]=urls[row["url"]]
+            else:urls[row["url"]]=row["key"]
     shards = []
     batch = []
     def flush():
@@ -155,6 +178,8 @@ def write_run(out, run_id, started, mode, records, coverage, config):
         "shards": shards, "coverage": coverage,
         "notice": "Provider-reported dates/results may be incomplete; zero, saturated batches, repeated pages, logged warnings, deferred queries, or capped catch-up windows are not proof of complete coverage. No experience or salary filtering."
     }
+    if policy and policy.get("mode")=="shadow":
+        manifest["preprocessing"]={"schema":1,"mode":"shadow","counts":summarize(unique),"raw_records_removed":0}
     path = f"{prefix}/manifest.json"
     dump(out / path, manifest)
     indexpath = out / "latest.json"
@@ -254,6 +279,7 @@ def collect_site(source, config, queries, pending, deadline, started, smoke):
                 # Partial data is published; retry partition in next run without
                 # an immediate loop. A cursor is not proof of a stable result set.
                 retry.append(query)
+                time.sleep(1)
                 continue
             if saturated and not repeated:
                 # Continue paging on saturation, but rotate behind other partitions.

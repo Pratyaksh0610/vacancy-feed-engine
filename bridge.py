@@ -50,7 +50,7 @@ def validate_feed(store):
     if latest["path"]!=expected: raise ValueError("Invalid manifest reference")
     m=jread(runpath/"manifest.json")
     if m["schema"]!=1 or m["run_id"]!=rid or m["mode"]!=latest["mode"]: raise ValueError("Invalid manifest")
-    keys=set(); count=0; paths=set()
+    keys=set(); count=0; paths=set(); annotations={}
     for shard in m["shards"]:
         path=Path(shard["path"])
         if str(path.parent)!="data/runs/"+rid or not SHARD.fullmatch(path.name) or str(path) in paths:
@@ -62,8 +62,18 @@ def validate_feed(store):
             k=row.get("key","")
             if not re.fullmatch(r"JobSpy\|[a-f0-9]{32}",k) or k in keys: raise ValueError("Invalid or duplicate key")
             keys.add(k)
+            if m.get("preprocessing"):
+                a=row.get("preprocessing",{})
+                label=a.get("classification")
+                if a.get("schema")!=1 or a.get("mode")!="shadow" or label not in ("candidate","review","proposed_exclusion"):
+                    raise ValueError("Invalid row annotation")
+                annotations[label]=annotations.get(label,0)+1
         count+=len(rows)
     if count!=m["unique_count"] or count!=latest["unique_count"] or m["raw_count"]<count: raise ValueError("Count mismatch")
+    pre=m.get("preprocessing")
+    if pre:
+        if pre.get("schema")!=1 or pre.get("mode")!="shadow" or pre.get("raw_records_removed")!=0 or sum(pre["counts"].values())!=count or pre["counts"]!=annotations:
+            raise ValueError("Invalid preprocessing summary")
     return rid
 
 def checkout(store):
@@ -78,8 +88,13 @@ def collect(store,smoke):
     jread(store/"companies.json")
     for key in ("country_indeed","national_location","smoke_location"):
         if not isinstance(cfg.get(key),str) or not cfg[key]: raise ValueError("Private country configuration required")
-    if not 0<cfg["runtime_budget_seconds"]<=1500 or not 0<cfg["ats_budget_seconds"]<=600:
+    if not 0<cfg["runtime_budget_seconds"]<=6300 or not 0<cfg["ats_budget_seconds"]<=3600:
         raise ValueError("Configured collector budget exceeds approved bounds")
+    if not 1<=cfg.get("ats_concurrency",1)<=3 or not 1<=cfg.get("ats_active_boards",100)<=500:
+        raise ValueError("Configured board limits exceed approved bounds")
+    policy=cfg.get("preprocessing")
+    if policy and (policy.get("mode")!="shadow" or not isinstance(policy.get("target_years"),(int,float))):
+        raise ValueError("Only validated shadow-mode annotations are allowed")
     if (store/"data").is_symlink(): raise ValueError("Unsafe output path")
     prior=None
     idx=store/"data"/"latest.json"

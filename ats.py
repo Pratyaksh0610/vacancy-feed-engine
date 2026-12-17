@@ -1,5 +1,6 @@
 """Public published ATS board reads only; no authenticated APIs or applications."""
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from html import unescape
 from html.parser import HTMLParser
 import json
@@ -100,40 +101,64 @@ def raw_row(board,j):
 def collect_ats(config,out,started,smoke,normalize):
     registry=Path(config.get("registry_path", str(Path(__file__).with_name("companies.json"))))
     boards=json.loads(registry.read_text())["boards"]
-    # One canonical board per provider/slug; fair rotating queue rather than
-    # separate workers for each company. Registry is never an eligibility gate.
     boards=list({(b["provider"],b["slug"]):b for b in boards}.values())
     statefile=out/"ats_cursor.json"
     cursor=(json.loads(statefile.read_text()).get("cursor",0) if statefile.exists() else 0) % max(1,len(boards))
     ordered=boards[cursor:]+boards[:cursor]
     if smoke:
         ordered=list({b["provider"]:b for b in reversed(ordered)}.values())
-    budget=time.monotonic()+config.get("ats_budget_seconds",120)
+    budget=time.monotonic()+min(config.get("ats_budget_seconds",120),config["runtime_budget_seconds"])
     limit=len(PROVIDERS) if smoke else config.get("ats_active_boards",100)
-    rows=[]; coverage=[]; attempted=0; blocked=set(); tried=set()
-    for board in ordered:
+    concurrency=1 if smoke else min(3,max(1,config.get("ats_concurrency",1)))
+    rows=[]; coverage=[]; attempted=0; blocked=set(); active=set()
+    def query(board):
+        return {"term":"all published roles: "+board["company"],"location":"Employer board","remote":False}
+    def read(board):
         source="ats_"+board["provider"]
-        q={"term":"all published roles: "+board["company"],"location":"Employer board","remote":False}
-        if attempted>=limit or budget-time.monotonic()<5 or source in blocked or (smoke and source in tried):
-            coverage.append({**q,"status":"deferred","source_counts":{source:0},"cap_hits":[],"note":"Rotating board queue or provider limit"})
-            continue
-        attempted+=1; tried.add(source)
+        q=query(board)
+        stop=False
         try:
             status="returned"; note="Published board snapshot; may include older or non-India roles"
             try:
                 jobs=fetch_board(board,budget)
             except PartialBoard as e:
                 jobs=e.jobs; status="partial"; note=f"Partial board: {type(e.cause).__name__}"
-                if getattr(e.cause,"code",None) in (401,403,429):blocked.add(source)
+                stop=getattr(e.cause,"code",None) in (401,403,429)
             current=[r for j in jobs if (r:=normalize(raw_row(board,j),q,started)) is not None]
-            rows.extend(current)
-            coverage.append({**q,"status":status,"source_counts":{source:len(current)},"raw_count":len(jobs),"invalid_count":len(jobs)-len(current),"cap_hits":[],"zero_sources":[source] if not current else [],"note":note})
+            entry={**q,"status":status,"source_counts":{source:len(current)},"raw_count":len(jobs),"invalid_count":len(jobs)-len(current),"cap_hits":[],"zero_sources":[source] if not current else [],"note":note}
         except Exception as e:
             code=getattr(e,"code",None)
-            if code in (401,403,429):blocked.add(source)
-            coverage.append({**q,"status":"error","source_counts":{source:0},"cap_hits":[],"note":f"Board retrieval failed: {type(e).__name__} {code or ''}"})
+            stop=code in (401,403,429)
+            current=[]
+            entry={**q,"status":"error","source_counts":{source:0},"cap_hits":[],"note":f"Board retrieval failed: {type(e).__name__} {code or ''}"}
+        # Same provider remains occupied during cooldown, including failures.
         if not smoke:time.sleep(1)
+        return current,entry,stop
+    queue=list(enumerate(ordered)); attempted_indices=set(); inflight={}
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        while queue or inflight:
+            while (len(inflight)<concurrency and attempted<limit and budget-time.monotonic()>=5):
+                pos=next((i for i,(_,b) in enumerate(queue) if b["provider"] not in active|blocked),None)
+                if pos is None:break
+                i,board=queue.pop(pos)
+                provider=board["provider"];active.add(provider)
+                attempted+=1;attempted_indices.add(i)
+                inflight[pool.submit(read,board)]=provider
+            if not inflight:break
+            done,_=wait(inflight,return_when=FIRST_COMPLETED)
+            for f in done:
+                provider=inflight.pop(f);active.remove(provider)
+                r,c,stop=f.result()
+                rows.extend(r);coverage.append(c)
+                if stop:blocked.add(provider)
+    for _,board in queue:
+        source="ats_"+board["provider"]
+        coverage.append({**query(board),"status":"deferred","source_counts":{source:0},"cap_hits":[],"note":"Rotating board queue, time budget or provider block"})
     if not smoke:
+        # Rotate from the first unattempted board rather than skipping it when
+        # parallel providers complete out of order. If all attempted, advance.
+        first=next((i for i in range(len(ordered)) if i not in attempted_indices),None)
+        step=first if first is not None and first>0 else max(1,attempted)
         statefile.parent.mkdir(parents=True,exist_ok=True)
-        statefile.write_text(json.dumps({"cursor":(cursor+attempted)%max(1,len(boards))})+"\n")
+        statefile.write_text(json.dumps({"cursor":(cursor+step)%max(1,len(boards))})+"\n")
     return rows,coverage
