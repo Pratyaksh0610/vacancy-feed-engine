@@ -1,4 +1,5 @@
 name: Vacancy feed delivery
+run-name: "Vacancy feed ${{ github.event_name == 'workflow_dispatch' && inputs.smoke && 'smoke' || 'production' }} ${{ inputs.slot || github.event_name }}"
 on:
   schedule:
     - cron: '30 1,11 * * *'
@@ -9,6 +10,10 @@ on:
         required: true
         type: boolean
         default: true
+      slot:
+        description: 'Optional UTC cycle start, YYYY-MM-DDTHH:MMZ'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -33,12 +38,54 @@ jobs:
           PRIVATE_REPOSITORY: ${{ secrets.PRIVATE_REPOSITORY }}
           PRIVATE_REPOSITORY_TOKEN: ${{ secrets.PRIVATE_REPOSITORY_TOKEN }}
         run: python3 bridge.py checkout --store "${RUNNER_TEMP}/private-feed-store"
+      - name: Check for an already delivered cycle
+        id: cycle
+        env:
+          REQUESTED_SLOT: ${{ inputs.slot }}
+          SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json, os
+          from pathlib import Path
+
+          def due(now, requested, data):
+              # Use the most recent due UTC slot, including after midnight.
+              start = max(
+                  (now - dt.timedelta(days=d)).replace(hour=h, minute=30, second=0, microsecond=0)
+                  for d in (0, 1) for h in (1, 11)
+                  if (now - dt.timedelta(days=d)).replace(hour=h, minute=30, second=0, microsecond=0) <= now
+              )
+              if requested and requested != start.strftime('%Y-%m-%dT%H:%MZ'):
+                  raise ValueError('Invalid or stale dispatch slot')
+              if not data.exists():
+                  return True
+              entries = json.loads(data.read_text())['runs']
+              return not any(
+                  row['mode'] == 'scheduled' and dt.datetime.fromisoformat(row['started_utc']) >= start
+                  for row in entries
+              )
+
+          try:
+              collect = os.environ['SMOKE'] == 'true' or due(
+                  dt.datetime.now(dt.timezone.utc), os.environ.get('REQUESTED_SLOT', ''),
+                  Path(os.environ['RUNNER_TEMP']) / 'private-feed-store/data/latest.json')
+          except Exception:
+              raise SystemExit('Could not verify the cycle or the requested slot is stale.') from None
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('collect=' + str(collect).lower(), file=out)
+          if not collect:
+              print('Cycle already published. No additional collection needed.')
+          PY
       - name: Collect to private workspace
+        if: steps.cycle.outputs.collect == 'true'
         env:
           SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
         run: |
           "${RUNNER_TEMP}/feed-venv/bin/python" bridge.py collect --store "${RUNNER_TEMP}/private-feed-store" --smoke "$SMOKE"
       - name: Validate and deliver private feed
+        if: steps.cycle.outputs.collect == 'true'
         env:
           PRIVATE_REPOSITORY: ${{ secrets.PRIVATE_REPOSITORY }}
           PRIVATE_REPOSITORY_TOKEN: ${{ secrets.PRIVATE_REPOSITORY_TOKEN }}
