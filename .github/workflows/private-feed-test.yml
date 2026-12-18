@@ -2,7 +2,7 @@ name: Vacancy feed delivery
 run-name: "Vacancy feed ${{ github.event_name == 'workflow_dispatch' && inputs.smoke && 'smoke' || 'production' }} ${{ inputs.slot || github.event_name }}"
 on:
   schedule:
-    - cron: '30 1,11 * * *'
+    - cron: '30 1 * * *'
   workflow_dispatch:
     inputs:
       smoke:
@@ -54,7 +54,7 @@ jobs:
               # Use the most recent due UTC slot, including after midnight.
               start = max(
                   (now - dt.timedelta(days=d)).replace(hour=h, minute=30, second=0, microsecond=0)
-                  for d in (0, 1) for h in (1, 11)
+                  for d in (0, 1) for h in (1,)
                   if (now - dt.timedelta(days=d)).replace(hour=h, minute=30, second=0, microsecond=0) <= now
               )
               if requested and requested != start.strftime('%Y-%m-%dT%H:%MZ'):
