@@ -47,7 +47,11 @@ def exact_experience(value, target):
         # A lone number in a provider field may mean a minimum. A number in
         # prose is not interpreted as an exact hard maximum.
         return result("unknown","not_an_explicit_range",value)
-    ok=lo<=target<=hi
+    if isinstance(target, tuple):
+        lower, upper = target
+        ok = lo <= upper and hi >= lower
+    else:
+        ok = lo <= target <= hi
     return result("pass" if ok else "exclude","experience_in_range" if ok else "experience_outside_range",value)
 
 def labeled(lines, labels):
@@ -143,7 +147,7 @@ def freshness(row,started,hours):
 
 def annotate(row,policy,started,hours):
     lines=[clean(x).strip("• ").strip() for x in clean(row.get("description_excerpt")).splitlines() if clean(x)]
-    axes={"experience":classify_experience(row,lines,policy["target_years"]),
+    axes={"experience":classify_experience(row,lines,(policy.get("minimum_target_years",policy["target_years"]),policy["target_years"])),
           "employment":classify_employment(row,lines),
           "location":classify_location(row,lines,policy),
           "compensation":classify_salary(row,lines,policy)}
